@@ -2977,7 +2977,7 @@ public sealed partial class RunSimulator
 
         // Card offers (free picks, or a shop-like event).
         List<Offer> offers = skillOffer is not null ? [skillOffer]
-            : TinyDealt(row, DealingFrom(row, () => Stock(query, new HashSet<Guid>())));
+            : EventDealt(row, DealingFrom(row, () => Stock(query, new HashSet<Guid>())));
         if (!free) offers = Priced(offers);
         var multiple = (bool?)rules?["CanSelectMultiple"] ?? false;
         if (Policy is not null)

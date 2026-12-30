@@ -112,14 +112,31 @@ public sealed partial class RunSimulator
                 RunAction(action);
     }
 
-    /// <summary>An encounter's "cards are dealt" ability that makes offers Tiny (Farai, Pearl's Dig Site): its
-    /// Custom_0 roll reaching the threshold makes TargetCount of the Medium and Large items offered Tiny.
-    /// The other dealt-card abilities are the merchants' sale (RunData.Sale) and Farai's and I Got This'
-    /// enchanted package, which is not modelled.</summary>
-    private List<Offer> TinyDealt(JObject row, List<Offer> offers)
+    /// <summary>Apply an event's own dealt-card effects before player price auras.</summary>
+    private List<Offer> EventDealt(JObject row, List<Offer> offers)
     {
         if (_dry || offers.Count == 0) return offers;
         var dealt = AbilitiesOn(row, "TTriggerOnEncounterCardsDealt").ToList();
+        // The Travel Agent adjusts two random tickets in succession. The second
+        // action can only target tickets still at their original price.
+        foreach (var ability in dealt)
+        {
+            if (ability["Action"] is not JObject action || (string?)action["AttributeType"] != "BuyPrice"
+                || (string?)action["Operation"] is not ("Add" or "Subtract")
+                || action["Target"] is not JObject target || (string?)target["$type"] != "TTargetCardRandom"
+                || (string?)target["TargetSection"] != "SelectionSet"
+                || target["Conditions"] is not JObject condition || (string?)condition["Attribute"] != "BuyPrice"
+                || !CardRules.Prerequisites(ability["Prerequisites"], View())) continue;
+            var price = CardRules.Value(condition["ComparisonValue"], _rng);
+            var eligible = Enumerable.Range(0, offers.Count)
+                .Where(i => CardRules.Compare(offers[i].Price, (string?)condition["ComparisonOperator"], price)).ToList();
+            if (eligible.Count == 0) continue;
+            var index = eligible[_rng.Next(eligible.Count)];
+            var delta = CardRules.Value(action["Value"], _rng);
+            if ((string?)action["Operation"] == "Subtract") delta = -delta;
+            offers[index] = offers[index] with { Price = Math.Max(0, offers[index].Price + delta) };
+        }
+        // Farai and Pearl's Dig Site can make part of the selection Tiny.
         var roll = dealt.Select(a => J.At(a, "Action", "Value") as JObject).FirstOrDefault(v => (string?)v?["$type"] == "TRangeValue");
         foreach (var ability in dealt.Where(a => (string?)J.At(a, "Action", "AttributeType") == "Tiny"
                                                  && (string?)J.At(a, "Action", "Target", "TargetSection") == "SelectionSet"))

@@ -141,7 +141,7 @@ public static class RulesCoverage
         var prerequisites = Literals(Named(typeof(CardRules), "Prerequisites", "RunCondition", "PlayerCondition"));
         var spawns = Literals(Methods(typeof(SpawnQuery))).Concat(Literals(Methods(typeof(Transforms)))).ToHashSet();
         var pedestals = Literals(Named(typeof(RunSimulator), "PedestalEligible", "Pedestal"));
-        var pages = Literals(Methods(typeof(RunSimulator)).Where(m => m.Name is "Abilities" or "AbilitiesOn" or "OnPage" or "SoldAtEncounter" or "TinyDealt" || m.Name.Contains("<Abilities"))
+        var pages = Literals(Methods(typeof(RunSimulator)).Where(m => m.Name is "Abilities" or "AbilitiesOn" or "OnPage" or "SoldAtEncounter" or "EventDealt" || m.Name.Contains("<Abilities"))
             .Concat(Named(typeof(RunSimulator), "get_SellsHere")).Concat(Named(typeof(RunData), "Sale")));
 
         var gaps = new Dictionary<(string Kind, string Type), Dictionary<string, (string Name, int Boards)>>();

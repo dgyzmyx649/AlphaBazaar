@@ -261,9 +261,26 @@ public sealed partial class RunSimulator
             Hold(t, "Depleted Device", "Legendary", stash: true);
             t.RunAbilities(Row("[Tiny World Expedition] Charge the Depleted Device"));
             Check("charging turns the device into the Sizeinator", t._stash.Count == 1 && t._stash[0].Card.Name == "Sizeinator" && t._stash[0].Tier == "Legendary");
-            var (a, ap) = New(day: 4, gold: 50);
-            a.SelectEvent(Row("The Travel Agent"), 0);
-            Check("the Travel Agent's Surprise Me gives a ticket for 6", a._board.Concat(a._stash).Count(h => h.Card.Name.Contains("Ticket")) == 1 && a._gold == 44);
+            var agent = Row("The Travel Agent");
+            if (AbilitiesOn(agent, "TTriggerOnEncounterCardsDealt").Any(a => (string?)a["Action"]?["AttributeType"] == "BuyPrice"))
+            {
+                var (a, ap) = New(day: 4, gold: 50, choose: (_, d) =>
+                    d.Options.Count(o => o.Kind == "take") == 3 ? 0 : d.Options.FindIndex(o => o.Kind == "pass"));
+                a.SelectEvent(agent, 0);
+                var tickets = ap.Asked.First(d => d.Kind == "event_offer").Options.Where(o => o.Kind == "take").ToList();
+                var prices = tickets.Select(o => o.Price).Order().ToArray();
+                Check("the Travel Agent changes two different ticket prices",
+                      prices is [>= 8 and < 12, 12, > 12 and <= 16], string.Join(", ", prices));
+                Check("the chosen ticket costs its displayed price",
+                      tickets.Count == 3 && a._gold == 50 - tickets[0].Price
+                      && a._board.Concat(a._stash).Single().Card.Id == tickets[0].Card);
+            }
+            else
+            {
+                var (a, _) = New(day: 4, gold: 50);
+                a.SelectEvent(agent, 0);
+                Check("the Travel Agent's Surprise Me gives a ticket for 6", a._board.Concat(a._stash).Count(h => h.Card.Name.Contains("Ticket")) == 1 && a._gold == 44);
+            }
         }
 
         // ---- Tune-Up, Coolers ----
