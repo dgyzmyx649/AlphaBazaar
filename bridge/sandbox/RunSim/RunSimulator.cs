@@ -374,15 +374,14 @@ public sealed class RunConfig
             [4] = Guardians,
             [5] = new[] { Guid.Parse("5852a0ba-c097-419b-98b7-dadd8bd7ae6e") },  // Temple Reliquary
         },
-        // [Tiny World Expedition] You have been shrunk! (new in Season 20, never recorded). GameData names its
-        // rooms and monsters but neither their order nor their hours: taken to run as Crash Site does, a room in
-        // hour 2 and its monster in hour 3, then the room the device is for. Losing to Barnacle Bigwig or
-        // Bananniboss ends it (RewardDefeat deals You Awaken Later, TActionExitReplacementSet).
+        // Tiny World: surviving Where am I? leads to Sprout before Bananniboss.
+        // A defeat still ends the expedition through TActionExitReplacementSet.
         [Guid.Parse("e40c7e1f-6c6c-4a13-ad28-7bcd0d1af531")] = new()
         {
             [2] = new[] { Guid.Parse("875caea4-93c5-440b-a9fd-2886eeaa0fc5") },  // Where am I?
-            [3] = new[] { Guid.Parse("1a3f7d6a-3f24-42dc-ba27-9d4bf199d0b8") },  // Bananniboss
-            [4] = new[] { Guid.Parse("f418a73c-d442-4ee1-aa7f-ec43f0418d9f") },  // Ethergy Nexus
+            [3] = new[] { Guid.Parse("5e1ac00b-1abc-44cb-8f9c-6755327580c5") },  // Sprout
+            [4] = new[] { Guid.Parse("1a3f7d6a-3f24-42dc-ba27-9d4bf199d0b8") },  // Bananniboss
+            [5] = new[] { Guid.Parse("f418a73c-d442-4ee1-aa7f-ec43f0418d9f") },  // Ethergy Nexus
         },
     };
 
@@ -2910,7 +2909,15 @@ public sealed partial class RunSimulator
         if (query is null) return;
 
         var steps = Steps(query);
-        if (steps.Count > 0)
+        // A mixed, single-slot draw may already have picked a skill. Keep that
+        // draw and use the normal card selection path, without rerolling the query.
+        Offer? skillOffer = null;
+        if (steps.Count == 1 && (string?)steps[0]["$type"] == "TCardSkill")
+        {
+            var skill = _data.Cards[Guid.Parse((string)steps[0]["Id"]!)];
+            skillOffer = new Offer(skill, skill.StartingTier, _data.BuyPrice(skill, skill.StartingTier));
+        }
+        else if (steps.Count > 0)
         {
             var affordable = steps.Where(s => free || StepCost(s) <= _gold).ToList();
             if (affordable.Count == 0) return;
@@ -2987,7 +2994,8 @@ public sealed partial class RunSimulator
         }
 
         // Card offers (free picks, or a shop-like event).
-        var offers = TinyDealt(row, DealingFrom(row, () => Stock(query, new HashSet<Guid>())));
+        List<Offer> offers = skillOffer is not null ? [skillOffer]
+            : TinyDealt(row, DealingFrom(row, () => Stock(query, new HashSet<Guid>())));
         if (!free) offers = Priced(offers);
         var multiple = (bool?)rules?["CanSelectMultiple"] ?? false;
         if (Policy is not null)
@@ -3108,8 +3116,28 @@ public sealed partial class RunSimulator
                                     .Where(r => r is not null && DealtEncounter(r) && (ignoreHero && (string?)r["$type"] != "TCardEncounterStep" || StepForHero(r)))
                                     .Cast<JObject>().ToList();
                 if (candidates.Count == 0) continue;
-                // A random group shows one of its steps; a sequential one shows them in order.
-                if ((string?)group["SelectionMethod"] == "Random") steps.Add(candidates[_rng.Next(candidates.Count)]);
+                if ((string?)group["SelectionMethod"] == "Random")
+                {
+                    // Mountain Pass mixes Lost Treasure and two native-tier skills
+                    // in the same ID list. Pure card lists still go through Stock.
+                    if (limit == 1 && (query["Behaviors"] as JArray)?.OfType<JObject>().Any(b =>
+                            (string?)b["$type"] == "TSpawnBehaviorIgnoreTierTable" && (bool?)b["IgnoreTierTable"] == true) == true)
+                        foreach (var id in ids)
+                            if (Guid.TryParse(id, out var key) && _data.Cards.TryGetValue(key, out var skill)
+                                && skill.Type == "Skill" && (ignoreHero || StepForHero(_data.CardRows[key]))
+                                && CanAcquire(skill, skill.StartingTier))
+                                candidates.Add(_data.CardRows[key]);
+
+                    // A single random list fills the screen without replacement
+                    // (Advanced Training). Competing groups still get a turn each.
+                    var count = groups.Count == 1 ? Math.Min(limit, (int?)J.At(group, "Limit", "Value") ?? limit) : 1;
+                    while (count-- > 0 && candidates.Count > 0 && steps.Count < limit)
+                    {
+                        var index = _rng.Next(candidates.Count);
+                        steps.Add(candidates[index]);
+                        candidates.RemoveAt(index);
+                    }
+                }
                 else steps.AddRange(candidates);
             }
             if (steps.Count >= limit) break;
@@ -3168,7 +3196,7 @@ public sealed partial class RunSimulator
         var query = J.At(row, "SelectionContext", "SpawnContext") as JObject;
         if (query is null) return 0;
         var steps = Steps(query);
-        return steps.Count == 0 ? 0.3 : steps.Max(StepValue);
+        return steps.Count == 0 || (string?)steps[0]["$type"] == "TCardSkill" ? 0.3 : steps.Max(StepValue);
     }
 
     /// <summary>A rough value of a step's effects in "card score" units (a card held by

@@ -178,6 +178,28 @@ public sealed partial class RunSimulator
             Check("loot pool retains a matching skill upgrade", s.LootPool(monster).Count() == 4);
         }
 
+        // ---- event menus ----
+        {
+            var (s, _) = New();
+            var training = (JObject)Row("Advanced Training")["SelectionContext"]!["SpawnContext"]!;
+            Check("Advanced Training offers three distinct choices", s.Steps(training).Select(Id).Distinct().Count() == 3);
+
+            var pass = (JObject)Row("Mountain Pass").DeepClone();
+            var query = (JObject)pass["SelectionContext"]!["SpawnContext"]!;
+            var fever = Card("Valley Fever");
+            var mixed = ((JArray)query["Groups"]!).OfType<JObject>().Single(g =>
+                ((JArray)g["Filters"]![0]!["Ids"]!).Values<string>().Contains(fever.Id.ToString()));
+            query["Groups"] = new JArray(mixed);
+            var seen = new HashSet<Guid>();
+            for (var seed = 0; seed < 32; seed++)
+            {
+                var (run, _) = New(seed: seed);
+                run.SelectEvent(pass, 0);
+                seen.UnionWith(run._skills.Select(h => h.Card.Id));
+            }
+            Check("Mountain Pass can award Valley Fever or Insect Bite", seen.Contains(fever.Id) && seen.Contains(Card("Insect Bite").Id));
+        }
+
         // ---- Tiny World ----
         {
             var (s, p) = New(day: 10, level: 10, gold: 50, choose: (_, d) => d.Kind == "encounter" ? d.Options.FindIndex(o => o.Encounter == Guid.Parse("42db3205-58d5-4cfe-b537-14091b518ff6")) : 0);
@@ -186,6 +208,10 @@ public sealed partial class RunSimulator
             Check("the ticket opens the Tiny World on day 10", p.Asked.First().Options.Any(o => o.Encounter == Guid.Parse("42db3205-58d5-4cfe-b537-14091b518ff6")));
             Check("the ticket is used up", !s._stash.Contains(ticket));
             Check("being shrunk gives the Depleted Device", s._board.Concat(s._stash).Any(h => h.Card.Name == "Depleted Device" && h.Tier == "Legendary"), $"custom13 {s._counters[13]}");
+            var route = s._config.ReplacementSets[s._replacementSet!.Value];
+            Check("Sprout precedes Bananniboss and Ethergy Nexus", route[3].Single() == NamedId("Sprout")
+                  && route[4].Single() == NamedId("[Tiny World Expedition] Bananniboss")
+                  && route[5].Single() == NamedId("[Tiny World Expedition] Ethergy Nexus"));
             s._hour = 2;
             s.Replaced(s.ReplacedHour()!);
             Check("hour 2 is Where am I?, its monster fought", p.Asked.Any(d => d.Kind == "monster"));
