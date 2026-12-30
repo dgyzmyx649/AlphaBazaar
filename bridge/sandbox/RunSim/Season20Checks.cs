@@ -160,6 +160,17 @@ public sealed partial class RunSimulator
             Check("a Tiny package gives a Tiny item at its own tier", got is { IsTiny: true, Tier: "Gold" });
         }
 
+        // ---- pedestal ownership ----
+        {
+            var (s, _) = New();
+            var board = Hold(s, "Cutlass", "Silver");
+            var stash = Hold(s, "Cannon", "Bronze", stash: true);
+            var pedestal = Row("B1&B2");
+            Check("stash upgrade still respects the Bronze requirement", s.PedestalEligible(pedestal).SequenceEqual(new[] { stash }));
+            s.Pedestal(pedestal);
+            Check("stash upgrade applies in place", s._stash.Single() == stash && stash.Tier == "Silver" && board.Tier == "Silver");
+        }
+
         // ---- monster loot ----
         {
             var (s, _) = New();

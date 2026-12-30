@@ -3454,7 +3454,7 @@ public sealed partial class RunSimulator
     private List<Held> PedestalEligible(JObject row)
     {
         var behavior = row["Behavior"] as JObject;
-        return _board.Where(h => CardRules.Matches(row["SelectionCriteria"], h)).Where(h =>
+        return _board.Concat(_stash).Where(h => CardRules.Matches(row["SelectionCriteria"], h)).Where(h =>
             (string?)behavior?["$type"] switch
             {
                 "TPedestalBehaviorUpgrade" => (string?)behavior["TargetTier"] is { } t ? h.Card.HasTier(t)
