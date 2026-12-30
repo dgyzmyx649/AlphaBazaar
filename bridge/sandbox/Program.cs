@@ -2374,6 +2374,11 @@ public sealed class CardRepository
             while (reader.Read())
             {
                 var json = reader.GetString(0);
+                // S21 renamed the nine board-copy actions on Mirror, Green Screen,
+                // Quicksilver, 3D Printer and Grabinator. Their TSpawnFilterTarget
+                // queries still use CombatEngine.Copies. Normalize before both
+                // deserialization and context indexing, including on older DLLs.
+                json = json.Replace("\"TActionCardMirrorTransform\"", "\"TActionCardTransform\"", StringComparison.Ordinal);
                 var card = DeserializeTolerant(json, serializer, repo.Dropped);
                 if (card is not null && json.Contains("TActionCardTransform", StringComparison.Ordinal))
                     foreach (var ability in (JObject.Parse(json)["Abilities"] as JObject)?.Properties()
