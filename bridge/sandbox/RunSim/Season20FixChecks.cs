@@ -48,6 +48,24 @@ public sealed partial class RunSimulator
         GhostPool.Board Ghost(int max, IReadOnlyDictionary<string, int>? own, params GhostPool.Card[] cards)
             => new("Vanessa", 10, "opponent", new Dictionary<string, int> { ["HealthMax"] = max, ["Level"] = 11 }, cards.ToList(), "fix") { HeroAttributes = own };
 
+        // Cauterizing Blade's Slow and Haste quests are alternatives in one group.
+        foreach (var (slow, haste) in new[] { (9, 9), (10, 6), (4, 10) })
+        {
+            var player = Hero(ECombatantId.Player, 1000);
+            var blade = Item(player, "Cauterizing Blade", ETier.Silver, 0);
+            blade.Override(ECardAttributeType.Quest_1, slow);
+            blade.Override(ECardAttributeType.Quest_2, haste);
+            if (slow == 10 || haste == 10) blade.Override(ECardAttributeType.QuestCompletedCount, 1);
+            var engine = Folded(player);
+            engine.NotifyCardPerformed<TTriggerOnCardPerformedSlow>(blade, null, null);
+            engine.NotifyCardPerformed<TTriggerOnCardPerformedHaste>(blade, null, null);
+            var s = blade.GetAttributeValue(ECardAttributeType.Quest_1);
+            var h = blade.GetAttributeValue(ECardAttributeType.Quest_2);
+            check("Cauterizing Blade stops both counters after one quest completes",
+                  s == (haste == 10 ? slow : 10) && h == haste
+                  && blade.GetAttributeValue(ECardAttributeType.QuestCompletedCount) == 1, $"{slow}/{haste} -> {s}/{h}");
+        }
+
         // ---- S1: Max Health auras, the player's own ----
         {
             var p = Hero(ECombatantId.Player, 1000);
@@ -195,22 +213,29 @@ public sealed partial class RunSimulator
         // ---- S6: gold a card hands out between fights is gold gained ----
         {
             var (s, _) = make(5, 100);
-            var envelopeCard = data.Cards.Values.First(c => c.Name == "Red Envelope");
-            var envelope = new Held { Card = envelopeCard, Tier = envelopeCard.StartingTier };
-            s._skills.Add(envelope);  // a skill: "when you buy this, gain gold" (the path Hydraulic Press's and Side Quests' gold takes too)
+            // Red Envelope stopped granting gold on purchase in S21. Use the
+            // shipped hour-start gold skill there to exercise the same run counter.
+            var envelope = data.Cards.Values.First(c => c.Type == "Skill" && c.Name == "Red Envelope");
+            var onPurchase = repo.Skills[envelope.Id].Abilities.Values.Any(a => a.Trigger is TTriggerOnCardPurchased);
+            var source = onPurchase ? envelope : data.Cards.Values.Single(c => c.Name == "[DEBUG] Destructible Skill");
+            var held = new Held { Card = source, Tier = source.StartingTier };
+            s._skills.Add(held);
             var (gold, counted) = (s._gold, s._counters[3]);
-            s.Dispatch(RunTrigger.CardPurchased, envelope);
-            check("Red Envelope's gold (bought) counts as gold gained (Custom_3)", s._gold > gold && s._counters[3] - counted == s._gold - gold,
+            if (onPurchase) s.Dispatch(RunTrigger.CardPurchased, held);
+            else s.Dispatch(RunTrigger.HourStarted);
+            check($"{source.Name}'s gold counts as gold gained (Custom_3)", s._gold > gold && s._counters[3] - counted == s._gold - gold,
                   $"gold +{s._gold - gold}, counted +{s._counters[3] - counted}");
         }
 
         // ---- S2: every non-PvP fight of a day ----
         {
             var (s, _) = make(3, 100);
-            var monster = data.CombatsById.Values.Where(c => c.Tier == "Bronze" && repo.Monsters.Any(m => m.Id == c.MonsterId)).OrderBy(c => c.Level).First();
+            // A fixed opponent keeps the fixture independent of database ordering.
+            var monster = data.CombatsById.Values.Single(c => c.Name == "Fanged Inglet");
             for (var n = 0; n < 4; n++) s._board.Add(new Held { Card = data.Cards.Values.First(c => c.Name == "Katana"), Tier = "Diamond" });
             s.PveFight(new List<RunData.CombatEncounter> { monster }, hour: true);
             s._board.Clear();
+            s._healthMax = 1;
             s.PveFight(new List<RunData.CombatEncounter> { monster }, hour: true);
             var fights = (JArray)s._today["fights"]!;
             check("two monster fights in a day are both recorded, won then lost", fights.Count == 2 && (bool)fights[0]["won"]! && !(bool)fights[1]["won"]!

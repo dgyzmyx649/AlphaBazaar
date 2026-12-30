@@ -37,7 +37,7 @@ public static class ShopPool
                 continue;
             }
             var held = ((JArray?)visit["held"] ?? new JArray())
-                .Select(h => (Id: Guid.Parse((string)h["id"]!), Tier: (string?)h["tier"] ?? "Bronze")).ToList();
+                .Select(h => (Id: Guid.Parse((string)h["id"]!), Tier: (string?)h["tier"] ?? "Bronze")).ToLookup(h => h.Id, h => h.Tier);
             var pool = new Dictionary<string, Dictionary<string, int>>();
             var spawn = new SpawnQuery(data, new Random(17));
             for (var i = 0; i < samples; i++)
@@ -46,24 +46,17 @@ public static class ShopPool
                 {
                     Hero = (string?)visit["hero"] ?? "Vanessa",
                     Day = (int?)visit["day"] ?? 1,
-                    MerchantShelf = true,
+                    MerchantShelf = !merchant.Free,
                     Owned = ((JArray?)visit["owned_skills"] ?? new JArray()).Select(x => Guid.Parse((string)x!)).ToHashSet(),
                     Exclude = ((JArray?)visit["exclude"] ?? new JArray()).Select(x => Guid.Parse((string)x!)).ToHashSet(),
-                    // Same as RunSimulator.Stock: a card held above the slot's tier is not dealt.
                     // A partner hero's groups need the partner's skill; other prerequisites are not judged.
                     GroupAllowed = prerequisites => EncounterPools.SkillAsked(prerequisites) is not { } skill
                         || ((JArray?)visit["owned_skills"] ?? new JArray()).Any(x => Guid.Parse((string)x!) == skill),
-                    HeldTiers = held.Where(h => h.Tier is not ("Diamond" or "Legendary"))
-                        .GroupBy(h => h.Id).ToDictionary(g => g.Key, g => g.Max(h => Array.IndexOf(RunData.TierOrder, h.Tier))),
+                    HeldTiers = merchant.Free ? null : held,
                 };
                 foreach (var offer in spawn.Evaluate(merchant.SpawnContext, input))
                 {
                     var tier = offer.Tier;
-                    // Same as RunSimulator.Stock: a held copy below Diamond sets the offer to its tier.
-                    var heldTier = held.Where(h => h.Id == offer.Card.Id && h.Tier is not ("Diamond" or "Legendary"))
-                        .Select(h => Array.IndexOf(RunData.TierOrder, h.Tier)).DefaultIfEmpty(-1).Max();
-                    if (heldTier >= 0 && offer.Card.HasTier(RunData.TierOrder[heldTier]))
-                        tier = RunData.TierOrder[heldTier];
                     var key = offer.Card.Id.ToString();
                     if (!pool.TryGetValue(key, out var tiers)) pool[key] = tiers = new();
                     tiers[tier] = tiers.GetValueOrDefault(tier) + 1;

@@ -374,15 +374,14 @@ public sealed class RunConfig
             [4] = Guardians,
             [5] = new[] { Guid.Parse("5852a0ba-c097-419b-98b7-dadd8bd7ae6e") },  // Temple Reliquary
         },
-        // [Tiny World Expedition] You have been shrunk! (new in Season 20, never recorded). GameData names its
-        // rooms and monsters but neither their order nor their hours: taken to run as Crash Site does, a room in
-        // hour 2 and its monster in hour 3, then the room the device is for. Losing to Barnacle Bigwig or
-        // Bananniboss ends it (RewardDefeat deals You Awaken Later, TActionExitReplacementSet).
+        // Tiny World: surviving Where am I? leads to Sprout before Bananniboss.
+        // A defeat still ends the expedition through TActionExitReplacementSet.
         [Guid.Parse("e40c7e1f-6c6c-4a13-ad28-7bcd0d1af531")] = new()
         {
             [2] = new[] { Guid.Parse("875caea4-93c5-440b-a9fd-2886eeaa0fc5") },  // Where am I?
-            [3] = new[] { Guid.Parse("1a3f7d6a-3f24-42dc-ba27-9d4bf199d0b8") },  // Bananniboss
-            [4] = new[] { Guid.Parse("f418a73c-d442-4ee1-aa7f-ec43f0418d9f") },  // Ethergy Nexus
+            [3] = new[] { Guid.Parse("5e1ac00b-1abc-44cb-8f9c-6755327580c5") },  // Sprout
+            [4] = new[] { Guid.Parse("1a3f7d6a-3f24-42dc-ba27-9d4bf199d0b8") },  // Bananniboss
+            [5] = new[] { Guid.Parse("f418a73c-d442-4ee1-aa7f-ec43f0418d9f") },  // Ethergy Nexus
         },
     };
 
@@ -820,10 +819,10 @@ public sealed partial class RunSimulator
     /// and the run's Random and fight count are not touched. Without, exactly as it always dealt.</summary>
     private List<Offer> Deal(RunData.Merchant merchant, HashSet<Guid> shown, int visit, int deal)
     {
-        if (!UseCrn) return Dealt(merchant, OnSale(merchant, Stock(merchant.SpawnContext, shown, merchant: true)));
+        if (!UseCrn) return Dealt(merchant, OnSale(merchant, Stock(merchant.SpawnContext, shown, merchant: !merchant.Free)));
         var key = (((long)_day * 100 + _hour) * 100 + visit) * 1000 + deal;
         var rng = new Random(Seeds.Of(_runSeed, Seeds.Stream.Shop, key));
-        var offers = OnSale(merchant, Stock(merchant.SpawnContext, shown, merchant: true, spawn: new SpawnQuery(_data, rng)), rng);
+        var offers = OnSale(merchant, Stock(merchant.SpawnContext, shown, merchant: !merchant.Free, spawn: new SpawnQuery(_data, rng)), rng);
         return Dealt(merchant, offers, engineSeed: rng.Next());
     }
 
@@ -2803,12 +2802,7 @@ public sealed partial class RunSimulator
     private const double TargetBonus = 0.12;
     private const double MinGain = 0.03;
 
-    /// <summary>A shelf, with TierDuplicateCardHandling at merchants: a card the player holds (below
-    /// Diamond, on the board or in the stash) is offered at that held tier when the slot rolled it at
-    /// that tier or above, so it can merge; held above the roll it is not dealt (Input.HeldTiers).
-    /// Live, merchants did so 98 times of 98 (36 of them stash copies, 5 at a tier the day never
-    /// rolls); events and level-up rewards kept their own tier 37 times of 87
-    /// (a Silver Sharpening Kit offers a Silver Sharpening Stone to a player holding a Bronze one).</summary>
+    /// <summary>Only paid merchant shelves use duplicate tier handling.</summary>
     private List<Offer> Stock(JObject query, HashSet<Guid> shown, bool merchant = false, SpawnQuery? spawn = null)
     {
         var input = Input();
@@ -2816,26 +2810,13 @@ public sealed partial class RunSimulator
         if (merchant)
         {
             input.MerchantShelf = true;
-            input.HeldTiers = _board.Concat(_stash).Where(h => h.Tier is not ("Diamond" or "Legendary"))
-                .GroupBy(h => h.Card.Id).ToDictionary(g => g.Key, g => g.Max(h => Array.IndexOf(RunData.TierOrder, h.Tier)));
+            input.HeldTiers = _board.Concat(_stash).ToLookup(h => h.Card.Id, h => h.Tier);
         }
         var offers = (spawn ?? _spawn).Evaluate(query, input);
-        for (var i = 0; i < offers.Count; i++)
+        foreach (var offer in offers)
         {
-            var offer = offers[i];
             shown.Add(offer.Card.Id);
             if (!_counterfactual) _firstSeenDay.TryAdd(offer.Card.Id, _day);
-            if (!merchant) continue;
-            var held = _board.Concat(_stash).Where(h => h.Card.Id == offer.Card.Id && h.Tier != "Diamond" && h.Tier != "Legendary")
-                             .Select(h => Array.IndexOf(RunData.TierOrder, h.Tier)).DefaultIfEmpty(-1).Max();
-            // The held tier wins (live: a Bronze Concealed Dagger in hand made Aila offer a Silver roll at
-            // Bronze), so the copy can merge. A card held above the slot's tier is not dealt at all
-            // (Input.HeldTiers), so this only ever lowers an offer.
-            if (held >= 0 && held != Array.IndexOf(RunData.TierOrder, offer.Tier) && offer.Card.HasTier(RunData.TierOrder[held]))
-            {
-                var tier = RunData.TierOrder[held];
-                offers[i] = offer with { Tier = tier, Price = _data.BuyPrice(offer.Card, tier) };
-            }
         }
         if (!_dry && !_counterfactual) _today["offersSeen"] = (int)_today["offersSeen"]! + offers.Count;
         return offers;
@@ -2910,7 +2891,15 @@ public sealed partial class RunSimulator
         if (query is null) return;
 
         var steps = Steps(query);
-        if (steps.Count > 0)
+        // A mixed, single-slot draw may already have picked a skill. Keep that
+        // draw and use the normal card selection path, without rerolling the query.
+        Offer? skillOffer = null;
+        if (steps.Count == 1 && (string?)steps[0]["$type"] == "TCardSkill")
+        {
+            var skill = _data.Cards[Guid.Parse((string)steps[0]["Id"]!)];
+            skillOffer = new Offer(skill, skill.StartingTier, _data.BuyPrice(skill, skill.StartingTier));
+        }
+        else if (steps.Count > 0)
         {
             var affordable = steps.Where(s => free || StepCost(s) <= _gold).ToList();
             if (affordable.Count == 0) return;
@@ -2987,7 +2976,8 @@ public sealed partial class RunSimulator
         }
 
         // Card offers (free picks, or a shop-like event).
-        var offers = TinyDealt(row, DealingFrom(row, () => Stock(query, new HashSet<Guid>())));
+        List<Offer> offers = skillOffer is not null ? [skillOffer]
+            : EventDealt(row, DealingFrom(row, () => Stock(query, new HashSet<Guid>())));
         if (!free) offers = Priced(offers);
         var multiple = (bool?)rules?["CanSelectMultiple"] ?? false;
         if (Policy is not null)
@@ -3108,8 +3098,28 @@ public sealed partial class RunSimulator
                                     .Where(r => r is not null && DealtEncounter(r) && (ignoreHero && (string?)r["$type"] != "TCardEncounterStep" || StepForHero(r)))
                                     .Cast<JObject>().ToList();
                 if (candidates.Count == 0) continue;
-                // A random group shows one of its steps; a sequential one shows them in order.
-                if ((string?)group["SelectionMethod"] == "Random") steps.Add(candidates[_rng.Next(candidates.Count)]);
+                if ((string?)group["SelectionMethod"] == "Random")
+                {
+                    // Mountain Pass mixes Lost Treasure and two native-tier skills
+                    // in the same ID list. Pure card lists still go through Stock.
+                    if (limit == 1 && (query["Behaviors"] as JArray)?.OfType<JObject>().Any(b =>
+                            (string?)b["$type"] == "TSpawnBehaviorIgnoreTierTable" && (bool?)b["IgnoreTierTable"] == true) == true)
+                        foreach (var id in ids)
+                            if (Guid.TryParse(id, out var key) && _data.Cards.TryGetValue(key, out var skill)
+                                && skill.Type == "Skill" && (ignoreHero || StepForHero(_data.CardRows[key]))
+                                && CanAcquire(skill, skill.StartingTier))
+                                candidates.Add(_data.CardRows[key]);
+
+                    // A single random list fills the screen without replacement
+                    // (Advanced Training). Competing groups still get a turn each.
+                    var count = groups.Count == 1 ? Math.Min(limit, (int?)J.At(group, "Limit", "Value") ?? limit) : 1;
+                    while (count-- > 0 && candidates.Count > 0 && steps.Count < limit)
+                    {
+                        var index = _rng.Next(candidates.Count);
+                        steps.Add(candidates[index]);
+                        candidates.RemoveAt(index);
+                    }
+                }
                 else steps.AddRange(candidates);
             }
             if (steps.Count >= limit) break;
@@ -3168,7 +3178,7 @@ public sealed partial class RunSimulator
         var query = J.At(row, "SelectionContext", "SpawnContext") as JObject;
         if (query is null) return 0;
         var steps = Steps(query);
-        return steps.Count == 0 ? 0.3 : steps.Max(StepValue);
+        return steps.Count == 0 || (string?)steps[0]["$type"] == "TCardSkill" ? 0.3 : steps.Max(StepValue);
     }
 
     /// <summary>A rough value of a step's effects in "card score" units (a card held by
@@ -3426,7 +3436,7 @@ public sealed partial class RunSimulator
     private List<Held> PedestalEligible(JObject row)
     {
         var behavior = row["Behavior"] as JObject;
-        return _board.Where(h => CardRules.Matches(row["SelectionCriteria"], h)).Where(h =>
+        return _board.Concat(_stash).Where(h => CardRules.Matches(row["SelectionCriteria"], h)).Where(h =>
             (string?)behavior?["$type"] switch
             {
                 "TPedestalBehaviorUpgrade" => (string?)behavior["TargetTier"] is { } t ? h.Card.HasTier(t)
@@ -4059,35 +4069,45 @@ public sealed partial class RunSimulator
         if (fight.Won && spec is not null) Loot(spec);
     }
 
-    /// <summary>A won monster offers cards from its own board at its tiers; one is taken free.</summary>
+    // Each slot has a chance to drop, including repeated copies. A monster can fight
+    // below the card's starting tier (Thug's Medallion), but its reward cannot.
+    private IEnumerable<Offer> LootPool(MonsterSpec monster)
+    {
+        foreach (var slot in monster.Board.Concat(monster.Skills))
+        {
+            if (!_data.Cards.TryGetValue(slot.TemplateId, out var card)) continue;
+            var tier = slot.Tier.ToString();
+            if (Array.IndexOf(RunData.TierOrder, tier) < Array.IndexOf(RunData.TierOrder, card.StartingTier))
+                tier = card.StartingTier;
+            if (!CanAcquire(card, tier)) continue;
+            yield return new Offer(card, tier, 0, slot.Enchantment?.ToString())
+            {
+                Tiny = slot.Attributes?.GetValueOrDefault(ECardAttributeType.Tiny) > 0
+            };
+        }
+    }
+
     private void Loot(MonsterSpec monster)
     {
         var rng = FullCrn ? new Random(Seeds.Of(_runSeed, Seeds.Stream.Loot, _day * 100L + _hour)) : _rng;
-        var cards = monster.Board.Concat(monster.Skills)
-            .Where(e => _data.Cards.ContainsKey(e.TemplateId))
-            // Eight Arm Davvy's Cutlasses are Tiny on his board and in players' stashes (101 such in the S20 pool).
-            .Select(e => (Card: _data.Cards[e.TemplateId], Tier: e.Tier.ToString(), Enchantment: e.Enchantment?.ToString(),
-                          Tiny: e.Attributes?.GetValueOrDefault(ECardAttributeType.Tiny) > 0))
-            .GroupBy(c => c.Card.Id).Select(g => g.First())
-            .OrderBy(_ => rng.Next()).Take(_config.LootChoices).ToList();
+        var cards = LootPool(monster).OrderBy(_ => rng.Next()).Take(_config.LootChoices).ToList();
+        if (cards.Count == 0) return;
         if (Policy is not null)
         {
-            TakeOffersByPolicy("loot", cards.Select(c => new Offer(c.Card, c.Tier, 0, c.Enchantment) { Tiny = c.Tiny }).ToList(), free: true, multiple: false);
+            TakeOffersByPolicy("loot", cards, free: true, multiple: false);
             return;
         }
         var baseline = Strength();
-        var best = cards.Select(c => (c.Card, c.Tier, c.Enchantment, c.Tiny, Gain: StrengthIf(() => Acquire(c.Card, c.Tier, enchantment: c.Enchantment, tiny: c.Tiny)) - baseline
-                                                       + Score(c.Card, c.Tier) * PriorWeight))
-                        .OrderByDescending(x => x.Gain).FirstOrDefault();
-        var take = best.Card is not null && best.Gain > 0;
-        if (Recorder is not null && cards.Count > 0)
-        {
-            var offered = cards.Select(c => new Offer(c.Card, c.Tier, 0)).ToList();
-            Record(OfferDecision("loot", offered, free: true),
-                   take ? cards.FindIndex(c => c.Card.Id == best.Card!.Id) : offered.Count);
-        }
-        if (take && Acquire(best.Card!, best.Tier, enchantment: best.Enchantment, tiny: best.Tiny))
-            Note("gained", $"loot {best.Card!.Name}@{best.Tier}");
+        var best = cards.Select((c, index) => (Index: index, Gain:
+                StrengthIf(() => Acquire(c.Card, c.Tier, enchantment: c.Enchantment, tiny: c.Tiny)) - baseline
+                + Score(c.Card, c.Tier) * PriorWeight))
+            .MaxBy(x => x.Gain);
+        var take = best.Gain > 0;
+        if (Recorder is not null)
+            Record(OfferDecision("loot", cards, free: true), take ? best.Index : cards.Count);
+        var pick = cards[best.Index];
+        if (take && Acquire(pick.Card, pick.Tier, enchantment: pick.Enchantment, tiny: pick.Tiny))
+            Note("gained", $"loot {pick.Card.Name}@{pick.Tier}");
     }
 
     private Combatant Monster(RunData.CombatEncounter encounter)

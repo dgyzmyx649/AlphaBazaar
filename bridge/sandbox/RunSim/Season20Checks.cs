@@ -160,6 +160,86 @@ public sealed partial class RunSimulator
             Check("a Tiny package gives a Tiny item at its own tier", got is { IsTiny: true, Tier: "Gold" });
         }
 
+        // ---- duplicate tiers on a paid merchant shelf ----
+        {
+            var (s, _) = New(day: 1);
+            var gold = Hold(s, "Cutlass", "Gold");
+            var bronze = Hold(s, "Cutlass", "Bronze", stash: true);
+            JObject OnlyCutlass(string merchant)
+            {
+                var query = (JObject)data.MerchantsById[NamedId(merchant)].SpawnContext.DeepClone();
+                var group = (JObject)query["Groups"]![0]!;
+                group["Filters"]![0]!["Constraints"] = new JObject
+                {
+                    ["$type"] = "ConstraintId", ["Ids"] = new JArray(gold.Card.Id.ToString())
+                };
+                query["Groups"] = new JArray(group);
+                return query;
+            }
+            var ordinary = OnlyCutlass("Jay Jay");
+            var silver = OnlyCutlass("Silvia");
+            var offer = s.Stock(ordinary, new(), merchant: true).SingleOrDefault();
+            Check("merchant roll matches the lower stash copy and its price",
+                  offer?.Tier == "Bronze" && offer.Price == data.BuyPrice(gold.Card, "Bronze"));
+            Check("a fixed Silver shelf cannot downgrade to Bronze", s.Stock(silver, new(), merchant: true).Count == 0);
+            bronze.Tier = "Silver";
+            Check("a fixed Silver shelf can match Silver", s.Stock(silver, new(), merchant: true).SingleOrDefault()?.Tier == "Silver");
+            gold.Tier = "Diamond";
+            Check("a Diamond copy blocks paid stock but not event rewards",
+                  s.Stock(silver, new(), merchant: true).Count == 0 && s.Stock(silver, new()).Count == 1);
+        }
+
+        // ---- pedestal ownership ----
+        {
+            var (s, _) = New();
+            var board = Hold(s, "Cutlass", "Silver");
+            var stash = Hold(s, "Cannon", "Bronze", stash: true);
+            var pedestal = Row("B1&B2");
+            Check("stash upgrade still respects the Bronze requirement", s.PedestalEligible(pedestal).SequenceEqual(new[] { stash }));
+            s.Pedestal(pedestal);
+            Check("stash upgrade applies in place", s._stash.Single() == stash && stash.Tier == "Silver" && board.Tier == "Silver");
+        }
+
+        // ---- monster loot ----
+        {
+            var (s, _) = New();
+            var cutlass = new BoardEntry(Card("Cutlass").Id, ETier.Bronze, null, 0);
+            var medal = new BoardEntry(Card("Thieves Guild Medallion").Id, ETier.Diamond, null, 0);
+            var skill = new BoardEntry(Card("Peaceful Eye").Id, ETier.Silver, null, 0);
+            var monster = new MonsterSpec("loot", 1, 100,
+                [cutlass, cutlass with { Tier = ETier.Gold }, medal], [skill], null, null);
+            var drops = s.LootPool(monster).ToList();
+            Check("loot pool preserves both Cutlass slots and a new skill",
+                  drops.Select(o => o.Tier).SequenceEqual(new[] { "Bronze", "Gold", "Legendary", "Silver" })
+                  && monster.Board[2].Tier == ETier.Diamond);
+            var held = Hold(s, "Peaceful Eye", "Bronze");
+            Check("loot pool excludes a skill that cannot merge", s.LootPool(monster).Count() == 3);
+            held.Tier = "Silver";
+            Check("loot pool retains a matching skill upgrade", s.LootPool(monster).Count() == 4);
+        }
+
+        // ---- event menus ----
+        {
+            var (s, _) = New();
+            var training = (JObject)Row("Advanced Training")["SelectionContext"]!["SpawnContext"]!;
+            Check("Advanced Training offers three distinct choices", s.Steps(training).Select(Id).Distinct().Count() == 3);
+
+            var pass = (JObject)Row("Mountain Pass").DeepClone();
+            var query = (JObject)pass["SelectionContext"]!["SpawnContext"]!;
+            var fever = Card("Valley Fever");
+            var mixed = ((JArray)query["Groups"]!).OfType<JObject>().Single(g =>
+                ((JArray)g["Filters"]![0]!["Ids"]!).Values<string>().Contains(fever.Id.ToString()));
+            query["Groups"] = new JArray(mixed);
+            var seen = new HashSet<Guid>();
+            for (var seed = 0; seed < 32; seed++)
+            {
+                var (run, _) = New(seed: seed);
+                run.SelectEvent(pass, 0);
+                seen.UnionWith(run._skills.Select(h => h.Card.Id));
+            }
+            Check("Mountain Pass can award Valley Fever or Insect Bite", seen.Contains(fever.Id) && seen.Contains(Card("Insect Bite").Id));
+        }
+
         // ---- Tiny World ----
         {
             var (s, p) = New(day: 10, level: 10, gold: 50, choose: (_, d) => d.Kind == "encounter" ? d.Options.FindIndex(o => o.Encounter == Guid.Parse("42db3205-58d5-4cfe-b537-14091b518ff6")) : 0);
@@ -168,6 +248,10 @@ public sealed partial class RunSimulator
             Check("the ticket opens the Tiny World on day 10", p.Asked.First().Options.Any(o => o.Encounter == Guid.Parse("42db3205-58d5-4cfe-b537-14091b518ff6")));
             Check("the ticket is used up", !s._stash.Contains(ticket));
             Check("being shrunk gives the Depleted Device", s._board.Concat(s._stash).Any(h => h.Card.Name == "Depleted Device" && h.Tier == "Legendary"), $"custom13 {s._counters[13]}");
+            var route = s._config.ReplacementSets[s._replacementSet!.Value];
+            Check("Sprout precedes Bananniboss and Ethergy Nexus", route[3].Single() == NamedId("Sprout")
+                  && route[4].Single() == NamedId("[Tiny World Expedition] Bananniboss")
+                  && route[5].Single() == NamedId("[Tiny World Expedition] Ethergy Nexus"));
             s._hour = 2;
             s.Replaced(s.ReplacedHour()!);
             Check("hour 2 is Where am I?, its monster fought", p.Asked.Any(d => d.Kind == "monster"));
@@ -177,9 +261,26 @@ public sealed partial class RunSimulator
             Hold(t, "Depleted Device", "Legendary", stash: true);
             t.RunAbilities(Row("[Tiny World Expedition] Charge the Depleted Device"));
             Check("charging turns the device into the Sizeinator", t._stash.Count == 1 && t._stash[0].Card.Name == "Sizeinator" && t._stash[0].Tier == "Legendary");
-            var (a, ap) = New(day: 4, gold: 50);
-            a.SelectEvent(Row("The Travel Agent"), 0);
-            Check("the Travel Agent's Surprise Me gives a ticket for 6", a._board.Concat(a._stash).Count(h => h.Card.Name.Contains("Ticket")) == 1 && a._gold == 44);
+            var agent = Row("The Travel Agent");
+            if (AbilitiesOn(agent, "TTriggerOnEncounterCardsDealt").Any(a => (string?)a["Action"]?["AttributeType"] == "BuyPrice"))
+            {
+                var (a, ap) = New(day: 4, gold: 50, choose: (_, d) =>
+                    d.Options.Count(o => o.Kind == "take") == 3 ? 0 : d.Options.FindIndex(o => o.Kind == "pass"));
+                a.SelectEvent(agent, 0);
+                var tickets = ap.Asked.First(d => d.Kind == "event_offer").Options.Where(o => o.Kind == "take").ToList();
+                var prices = tickets.Select(o => o.Price).Order().ToArray();
+                Check("the Travel Agent changes two different ticket prices",
+                      prices is [>= 8 and < 12, 12, > 12 and <= 16], string.Join(", ", prices));
+                Check("the chosen ticket costs its displayed price",
+                      tickets.Count == 3 && a._gold == 50 - tickets[0].Price
+                      && a._board.Concat(a._stash).Single().Card.Id == tickets[0].Card);
+            }
+            else
+            {
+                var (a, _) = New(day: 4, gold: 50);
+                a.SelectEvent(agent, 0);
+                Check("the Travel Agent's Surprise Me gives a ticket for 6", a._board.Concat(a._stash).Count(h => h.Card.Name.Contains("Ticket")) == 1 && a._gold == 44);
+            }
         }
 
         // ---- Tune-Up, Coolers ----
