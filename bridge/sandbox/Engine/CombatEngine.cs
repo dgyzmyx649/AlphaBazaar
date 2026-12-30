@@ -1,5 +1,6 @@
 using System.Reflection;
 using BazaarGameShared.Domain.Cards;
+using BazaarGameShared.Domain.Cards.Item;
 using BazaarGameShared.Domain.Cards.Quests;
 using BazaarGameShared.Domain.Core.Types;
 using BazaarGameShared.Domain.Durations;
@@ -2158,14 +2159,18 @@ public sealed class CombatEngine
                               bool delayed = false)
     {
         var queued = new List<QueuedEffect>();
-        var quests = new List<(CardInstance Card, TQuestEntry Entry)>();
+        var quests = new List<(CardInstance Card, TQuestGroup Group, TQuestEntry Entry)>();
         foreach (var card in cards.ToList())
         {
             if (card.State != ECardState.Alive) continue;
-            foreach (var entry in card.QuestEntries)
-                if (!entry.IsComplete(card) && matches(QuestListener(entry), card)
-                    && PrerequisitesMet(entry.Prerequisites, card))
-                    quests.Add((card, entry));
+            if (card.Template is TCardItem { Quests: { } groups })
+                foreach (var group in groups)
+                {
+                    if (!group.IsRepeatable && group.IsComplete(card)) continue;
+                    foreach (var entry in group.Entries)
+                        if (matches(QuestListener(entry), card) && PrerequisitesMet(entry.Prerequisites, card))
+                            quests.Add((card, group, entry));
+                }
             foreach (var ability in card.GetActiveAbilities())
             {
                 if (!WorksHere(card, ability.ActiveIn)) continue;
@@ -2234,7 +2239,7 @@ public sealed class CombatEngine
             RefreshAurasIfStale();
             Execute(effect.Ability.Action, effect.Host);
         }
-        foreach (var (card, entry) in quests) AdvanceQuest(card, entry);
+        foreach (var (card, group, entry) in quests) AdvanceQuest(card, group, entry);
     }
 
     /// <summary>A quest entry seen as a listener: only its trigger is read by the matchers.</summary>
@@ -2249,12 +2254,14 @@ public sealed class CombatEngine
     /// "when you complete a quest" listeners hear it (Treasure Map, Tour Schedule, Side Quests,
     /// Tomb of the Ancients). Bookkeeping, so it runs at once, after the abilities of the moment.
     /// </summary>
-    private void AdvanceQuest(CardInstance card, TQuestEntry entry)
+    private void AdvanceQuest(CardInstance card, TQuestGroup group, TQuestEntry entry)
     {
-        if (card.State != ECardState.Alive || entry.IsComplete(card)) return;
+        // Another listener may already have finished an alternative in this group.
+        if (card.State != ECardState.Alive || (group.IsRepeatable ? entry.IsComplete(card) : group.IsComplete(card))) return;
         var amount = entry.Update?.Value is { } value ? Whole(ResolveValue(value, card)) : 1;
         ActionExecutor.AddToAttribute(this, card, entry.AttributeType, amount);
         if (!entry.IsComplete(card)) return;
+        ActionExecutor.AddToAttribute(this, card, ECardAttributeType.QuestCompletedCount, 1);
         _coverage.Executed("quest:" + entry.AttributeType);
         // Done once, the moment it completes (Recycling Truck's three quests each hand over a card).
         foreach (var effect in entry.CompletionEffects?.Values ?? Enumerable.Empty<TCardAbility>())

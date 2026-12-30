@@ -48,6 +48,24 @@ public sealed partial class RunSimulator
         GhostPool.Board Ghost(int max, IReadOnlyDictionary<string, int>? own, params GhostPool.Card[] cards)
             => new("Vanessa", 10, "opponent", new Dictionary<string, int> { ["HealthMax"] = max, ["Level"] = 11 }, cards.ToList(), "fix") { HeroAttributes = own };
 
+        // Cauterizing Blade's Slow and Haste quests are alternatives in one group.
+        foreach (var (slow, haste) in new[] { (9, 9), (10, 6), (4, 10) })
+        {
+            var player = Hero(ECombatantId.Player, 1000);
+            var blade = Item(player, "Cauterizing Blade", ETier.Silver, 0);
+            blade.Override(ECardAttributeType.Quest_1, slow);
+            blade.Override(ECardAttributeType.Quest_2, haste);
+            if (slow == 10 || haste == 10) blade.Override(ECardAttributeType.QuestCompletedCount, 1);
+            var engine = Folded(player);
+            engine.NotifyCardPerformed<TTriggerOnCardPerformedSlow>(blade, null, null);
+            engine.NotifyCardPerformed<TTriggerOnCardPerformedHaste>(blade, null, null);
+            var s = blade.GetAttributeValue(ECardAttributeType.Quest_1);
+            var h = blade.GetAttributeValue(ECardAttributeType.Quest_2);
+            check("Cauterizing Blade stops both counters after one quest completes",
+                  s == (haste == 10 ? slow : 10) && h == haste
+                  && blade.GetAttributeValue(ECardAttributeType.QuestCompletedCount) == 1, $"{slow}/{haste} -> {s}/{h}");
+        }
+
         // ---- S1: Max Health auras, the player's own ----
         {
             var p = Hero(ECombatantId.Player, 1000);

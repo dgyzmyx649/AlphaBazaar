@@ -101,6 +101,7 @@ public sealed class CardInstance : ICard, ISocketable, IEnchantable
         {
             QuestEntries = quests.SelectMany(group => group.Entries).ToList();
             _questCounters = QuestEntries.Select(entry => entry.AttributeType).ToHashSet();
+            _questCounters.Add(ECardAttributeType.QuestCompletedCount);
         }
     }
 
