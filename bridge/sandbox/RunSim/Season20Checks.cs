@@ -160,6 +160,24 @@ public sealed partial class RunSimulator
             Check("a Tiny package gives a Tiny item at its own tier", got is { IsTiny: true, Tier: "Gold" });
         }
 
+        // ---- monster loot ----
+        {
+            var (s, _) = New();
+            var cutlass = new BoardEntry(Card("Cutlass").Id, ETier.Bronze, null, 0);
+            var medal = new BoardEntry(Card("Thieves Guild Medallion").Id, ETier.Diamond, null, 0);
+            var skill = new BoardEntry(Card("Peaceful Eye").Id, ETier.Silver, null, 0);
+            var monster = new MonsterSpec("loot", 1, 100,
+                [cutlass, cutlass with { Tier = ETier.Gold }, medal], [skill], null, null);
+            var drops = s.LootPool(monster).ToList();
+            Check("loot pool preserves both Cutlass slots and a new skill",
+                  drops.Select(o => o.Tier).SequenceEqual(new[] { "Bronze", "Gold", "Legendary", "Silver" })
+                  && monster.Board[2].Tier == ETier.Diamond);
+            var held = Hold(s, "Peaceful Eye", "Bronze");
+            Check("loot pool excludes a skill that cannot merge", s.LootPool(monster).Count() == 3);
+            held.Tier = "Silver";
+            Check("loot pool retains a matching skill upgrade", s.LootPool(monster).Count() == 4);
+        }
+
         // ---- Tiny World ----
         {
             var (s, p) = New(day: 10, level: 10, gold: 50, choose: (_, d) => d.Kind == "encounter" ? d.Options.FindIndex(o => o.Encounter == Guid.Parse("42db3205-58d5-4cfe-b537-14091b518ff6")) : 0);

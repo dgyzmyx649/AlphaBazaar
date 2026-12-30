@@ -4059,35 +4059,45 @@ public sealed partial class RunSimulator
         if (fight.Won && spec is not null) Loot(spec);
     }
 
-    /// <summary>A won monster offers cards from its own board at its tiers; one is taken free.</summary>
+    // Each slot has a chance to drop, including repeated copies. A monster can fight
+    // below the card's starting tier (Thug's Medallion), but its reward cannot.
+    private IEnumerable<Offer> LootPool(MonsterSpec monster)
+    {
+        foreach (var slot in monster.Board.Concat(monster.Skills))
+        {
+            if (!_data.Cards.TryGetValue(slot.TemplateId, out var card)) continue;
+            var tier = slot.Tier.ToString();
+            if (Array.IndexOf(RunData.TierOrder, tier) < Array.IndexOf(RunData.TierOrder, card.StartingTier))
+                tier = card.StartingTier;
+            if (!CanAcquire(card, tier)) continue;
+            yield return new Offer(card, tier, 0, slot.Enchantment?.ToString())
+            {
+                Tiny = slot.Attributes?.GetValueOrDefault(ECardAttributeType.Tiny) > 0
+            };
+        }
+    }
+
     private void Loot(MonsterSpec monster)
     {
         var rng = FullCrn ? new Random(Seeds.Of(_runSeed, Seeds.Stream.Loot, _day * 100L + _hour)) : _rng;
-        var cards = monster.Board.Concat(monster.Skills)
-            .Where(e => _data.Cards.ContainsKey(e.TemplateId))
-            // Eight Arm Davvy's Cutlasses are Tiny on his board and in players' stashes (101 such in the S20 pool).
-            .Select(e => (Card: _data.Cards[e.TemplateId], Tier: e.Tier.ToString(), Enchantment: e.Enchantment?.ToString(),
-                          Tiny: e.Attributes?.GetValueOrDefault(ECardAttributeType.Tiny) > 0))
-            .GroupBy(c => c.Card.Id).Select(g => g.First())
-            .OrderBy(_ => rng.Next()).Take(_config.LootChoices).ToList();
+        var cards = LootPool(monster).OrderBy(_ => rng.Next()).Take(_config.LootChoices).ToList();
+        if (cards.Count == 0) return;
         if (Policy is not null)
         {
-            TakeOffersByPolicy("loot", cards.Select(c => new Offer(c.Card, c.Tier, 0, c.Enchantment) { Tiny = c.Tiny }).ToList(), free: true, multiple: false);
+            TakeOffersByPolicy("loot", cards, free: true, multiple: false);
             return;
         }
         var baseline = Strength();
-        var best = cards.Select(c => (c.Card, c.Tier, c.Enchantment, c.Tiny, Gain: StrengthIf(() => Acquire(c.Card, c.Tier, enchantment: c.Enchantment, tiny: c.Tiny)) - baseline
-                                                       + Score(c.Card, c.Tier) * PriorWeight))
-                        .OrderByDescending(x => x.Gain).FirstOrDefault();
-        var take = best.Card is not null && best.Gain > 0;
-        if (Recorder is not null && cards.Count > 0)
-        {
-            var offered = cards.Select(c => new Offer(c.Card, c.Tier, 0)).ToList();
-            Record(OfferDecision("loot", offered, free: true),
-                   take ? cards.FindIndex(c => c.Card.Id == best.Card!.Id) : offered.Count);
-        }
-        if (take && Acquire(best.Card!, best.Tier, enchantment: best.Enchantment, tiny: best.Tiny))
-            Note("gained", $"loot {best.Card!.Name}@{best.Tier}");
+        var best = cards.Select((c, index) => (Index: index, Gain:
+                StrengthIf(() => Acquire(c.Card, c.Tier, enchantment: c.Enchantment, tiny: c.Tiny)) - baseline
+                + Score(c.Card, c.Tier) * PriorWeight))
+            .MaxBy(x => x.Gain);
+        var take = best.Gain > 0;
+        if (Recorder is not null)
+            Record(OfferDecision("loot", cards, free: true), take ? best.Index : cards.Count);
+        var pick = cards[best.Index];
+        if (take && Acquire(pick.Card, pick.Tier, enchantment: pick.Enchantment, tiny: pick.Tiny))
+            Note("gained", $"loot {pick.Card.Name}@{pick.Tier}");
     }
 
     private Combatant Monster(RunData.CombatEncounter encounter)
