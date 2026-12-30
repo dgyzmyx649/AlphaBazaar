@@ -819,10 +819,10 @@ public sealed partial class RunSimulator
     /// and the run's Random and fight count are not touched. Without, exactly as it always dealt.</summary>
     private List<Offer> Deal(RunData.Merchant merchant, HashSet<Guid> shown, int visit, int deal)
     {
-        if (!UseCrn) return Dealt(merchant, OnSale(merchant, Stock(merchant.SpawnContext, shown, merchant: true)));
+        if (!UseCrn) return Dealt(merchant, OnSale(merchant, Stock(merchant.SpawnContext, shown, merchant: !merchant.Free)));
         var key = (((long)_day * 100 + _hour) * 100 + visit) * 1000 + deal;
         var rng = new Random(Seeds.Of(_runSeed, Seeds.Stream.Shop, key));
-        var offers = OnSale(merchant, Stock(merchant.SpawnContext, shown, merchant: true, spawn: new SpawnQuery(_data, rng)), rng);
+        var offers = OnSale(merchant, Stock(merchant.SpawnContext, shown, merchant: !merchant.Free, spawn: new SpawnQuery(_data, rng)), rng);
         return Dealt(merchant, offers, engineSeed: rng.Next());
     }
 
@@ -2802,12 +2802,7 @@ public sealed partial class RunSimulator
     private const double TargetBonus = 0.12;
     private const double MinGain = 0.03;
 
-    /// <summary>A shelf, with TierDuplicateCardHandling at merchants: a card the player holds (below
-    /// Diamond, on the board or in the stash) is offered at that held tier when the slot rolled it at
-    /// that tier or above, so it can merge; held above the roll it is not dealt (Input.HeldTiers).
-    /// Live, merchants did so 98 times of 98 (36 of them stash copies, 5 at a tier the day never
-    /// rolls); events and level-up rewards kept their own tier 37 times of 87
-    /// (a Silver Sharpening Kit offers a Silver Sharpening Stone to a player holding a Bronze one).</summary>
+    /// <summary>Only paid merchant shelves use duplicate tier handling.</summary>
     private List<Offer> Stock(JObject query, HashSet<Guid> shown, bool merchant = false, SpawnQuery? spawn = null)
     {
         var input = Input();
@@ -2815,26 +2810,13 @@ public sealed partial class RunSimulator
         if (merchant)
         {
             input.MerchantShelf = true;
-            input.HeldTiers = _board.Concat(_stash).Where(h => h.Tier is not ("Diamond" or "Legendary"))
-                .GroupBy(h => h.Card.Id).ToDictionary(g => g.Key, g => g.Max(h => Array.IndexOf(RunData.TierOrder, h.Tier)));
+            input.HeldTiers = _board.Concat(_stash).ToLookup(h => h.Card.Id, h => h.Tier);
         }
         var offers = (spawn ?? _spawn).Evaluate(query, input);
-        for (var i = 0; i < offers.Count; i++)
+        foreach (var offer in offers)
         {
-            var offer = offers[i];
             shown.Add(offer.Card.Id);
             if (!_counterfactual) _firstSeenDay.TryAdd(offer.Card.Id, _day);
-            if (!merchant) continue;
-            var held = _board.Concat(_stash).Where(h => h.Card.Id == offer.Card.Id && h.Tier != "Diamond" && h.Tier != "Legendary")
-                             .Select(h => Array.IndexOf(RunData.TierOrder, h.Tier)).DefaultIfEmpty(-1).Max();
-            // The held tier wins (live: a Bronze Concealed Dagger in hand made Aila offer a Silver roll at
-            // Bronze), so the copy can merge. A card held above the slot's tier is not dealt at all
-            // (Input.HeldTiers), so this only ever lowers an offer.
-            if (held >= 0 && held != Array.IndexOf(RunData.TierOrder, offer.Tier) && offer.Card.HasTier(RunData.TierOrder[held]))
-            {
-                var tier = RunData.TierOrder[held];
-                offers[i] = offer with { Tier = tier, Price = _data.BuyPrice(offer.Card, tier) };
-            }
         }
         if (!_dry && !_counterfactual) _today["offersSeen"] = (int)_today["offersSeen"]! + offers.Count;
         return offers;

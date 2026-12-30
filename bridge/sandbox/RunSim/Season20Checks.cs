@@ -160,6 +160,35 @@ public sealed partial class RunSimulator
             Check("a Tiny package gives a Tiny item at its own tier", got is { IsTiny: true, Tier: "Gold" });
         }
 
+        // ---- duplicate tiers on a paid merchant shelf ----
+        {
+            var (s, _) = New(day: 1);
+            var gold = Hold(s, "Cutlass", "Gold");
+            var bronze = Hold(s, "Cutlass", "Bronze", stash: true);
+            JObject OnlyCutlass(string merchant)
+            {
+                var query = (JObject)data.MerchantsById[NamedId(merchant)].SpawnContext.DeepClone();
+                var group = (JObject)query["Groups"]![0]!;
+                group["Filters"]![0]!["Constraints"] = new JObject
+                {
+                    ["$type"] = "ConstraintId", ["Ids"] = new JArray(gold.Card.Id.ToString())
+                };
+                query["Groups"] = new JArray(group);
+                return query;
+            }
+            var ordinary = OnlyCutlass("Jay Jay");
+            var silver = OnlyCutlass("Silvia");
+            var offer = s.Stock(ordinary, new(), merchant: true).SingleOrDefault();
+            Check("merchant roll matches the lower stash copy and its price",
+                  offer?.Tier == "Bronze" && offer.Price == data.BuyPrice(gold.Card, "Bronze"));
+            Check("a fixed Silver shelf cannot downgrade to Bronze", s.Stock(silver, new(), merchant: true).Count == 0);
+            bronze.Tier = "Silver";
+            Check("a fixed Silver shelf can match Silver", s.Stock(silver, new(), merchant: true).SingleOrDefault()?.Tier == "Silver");
+            gold.Tier = "Diamond";
+            Check("a Diamond copy blocks paid stock but not event rewards",
+                  s.Stock(silver, new(), merchant: true).Count == 0 && s.Stock(silver, new()).Count == 1);
+        }
+
         // ---- pedestal ownership ----
         {
             var (s, _) = New();

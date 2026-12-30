@@ -71,14 +71,9 @@ public sealed class SpawnQuery
         /// <summary>Judges a group's Prerequisites (CardRules.Prerequisites on the run); null deals
         /// every group, as before.</summary>
         public Func<JToken?, bool>? GroupAllowed;
-        /// <summary>Merchant shelves only: the player's copies below Diamond, card -> tier index (board
-        /// and stash, the highest). A held card is a candidate only when the slot's tier is at or above
-        /// its held tier; the merchant then shows it at the held tier (TierDuplicateCardHandling lowers
-        /// a copy to the held tier, it never raises one). Live, merchants offered held cards by held tier
-        /// Bronze 74, Silver 13, Gold+ 2 times where a pick at any tier expects 75.6, 31.3, 15.1 and
-        /// this rule 77.0, 19.5, 3.8 (1,685 offers, log-likelihood +18 with no free parameter), and never
-        /// below the held tier (98 of 98 at it). Not in the memo key: applied after the lookup.</summary>
-        public IReadOnlyDictionary<Guid, int>? HeldTiers;
+        // Include every copy: a Bronze roll can match the stash even when
+        // a Gold copy is on the board. A Diamond copy blocks ordinary stock.
+        public ILookup<Guid, string>? HeldTiers;
         /// <summary>The tier of the card dealing (an event step, an event): what a TSpawnBehaviorInheritTier
         /// query deals at, instead of the day's tier table. Null leaves InheritTier to the caller
         /// (Transforms, which takes the transformed card's tier).</summary>
@@ -255,15 +250,34 @@ public sealed class SpawnQuery
         var enchantments = behaviors.Where(b => Is(b, "TSpawnBehaviorEnchantment") && (bool?)b["IsNot"] != true)
                                     .SelectMany(b => Strings(b["Enchantments"])).Distinct().ToList();
 
-        bool HeldAbove(RunData.CardMeta c, string at)
-            => input.HeldTiers is { } held && held.TryGetValue(c.Id, out var h) && h > Array.IndexOf(RunData.TierOrder, at);
+        var heldItems = input.HeldTiers is not null && !NamesCards(group) ? input.HeldTiers : null;
+        string? DealtTier(RunData.CardMeta card, string roll)
+        {
+            if (heldItems is null || !heldItems.Contains(card.Id)) return roll;
+            var best = -1;
+            var ceiling = Array.IndexOf(RunData.TierOrder, roll);
+            foreach (var tier in heldItems[card.Id])
+            {
+                if (tier is "Diamond" or "Legendary") return null;
+                var index = Array.IndexOf(RunData.TierOrder, tier);
+                if (index > best && (explicitTier ? index == ceiling : index <= ceiling) && card.HasTier(tier))
+                    best = index;
+            }
+            return best < 0 ? null : RunData.TierOrder[best];
+        }
+
+        Offer Deal(RunData.CardMeta card, string roll)
+        {
+            var tier = DealtTier(card, roll)!;
+            return Enchanted(group, new Offer(card, tier, _data.BuyPrice(card, tier)), enchantments);
+        }
 
         if (ignoreTierTable && fixedTiers.Count == 0)
         {
-            var pickable = input.HeldTiers is null ? candidates : candidates.Where(c => !HeldAbove(c, c.StartingTier)).ToList();
+            var pickable = heldItems is null ? candidates : candidates.Where(c => DealtTier(c, c.StartingTier) is not null).ToList();
             if (pickable.Count == 0) return null;
             var card = pickable[_rng.Next(pickable.Count)];
-            return Enchanted(group, new Offer(card, card.StartingTier, _data.BuyPrice(card, card.StartingTier)), enchantments);
+            return Deal(card, card.StartingTier);
         }
 
         var tier = fixedTiers.Count > 0 ? fixedTiers[_rng.Next(fixedTiers.Count)] : RollTier(input.Day);
@@ -272,10 +286,10 @@ public sealed class SpawnQuery
         {
             var at = RunData.TierOrder[index];
             var fitting = memo is null
-                ? candidates.Where(c => c.HasTier(at) && TierAllowed(group, c, explicitTier ? c.StartingTier : at) && !HeldAbove(c, at)).ToList()
+                ? candidates.Where(c => c.HasTier(at) && TierAllowed(group, c, explicitTier ? c.StartingTier : at) && DealtTier(c, at) is not null).ToList()
                 : memo.GetOrAdd(key with { Item4 = explicitTier ? $"fixed:{at}" : at },
                         _ => ((List<RunData.CardMeta>)all).Where(c => c.HasTier(at) && TierAllowed(group, c, explicitTier ? c.StartingTier : at)).ToList())
-                    .Where(c => allowDuplicates || shelf.All(o => o.Card.Id != c.Id)).Where(Fits).Where(c => !HeldAbove(c, at))
+                    .Where(c => allowDuplicates || shelf.All(o => o.Card.Id != c.Id)).Where(Fits).Where(c => DealtTier(c, at) is not null)
                     .Where(c => input.Withheld is null || !input.Withheld(c.Id)).ToList();
             if (forceNative) fitting.RemoveAll(c => c.StartingTier != at);
             if (fitting.Count > 0)
@@ -290,7 +304,7 @@ public sealed class SpawnQuery
                         pickFrom = native;
                 }
                 var card = pickFrom[_rng.Next(pickFrom.Count)];
-                return Enchanted(group, new Offer(card, at, _data.BuyPrice(card, at)), enchantments);
+                return Deal(card, at);
             }
             if (!downShift) break;
         }
